@@ -1,7 +1,7 @@
 from rest_framework import serializers
 from djoser.serializers import UserCreateSerializer as BaseUserCreateSerializer
 from djoser.serializers import UserSerializer as BaseUserSerializer
-from .models import User, Land, Crop, Expense, Post, Image
+from .models import Contact, Transaction, User, Land, Crop, Expense, Post, Image, Command
 
 
 class UserCreateSerializer(BaseUserCreateSerializer):
@@ -32,10 +32,15 @@ class PostSerializer(serializers.ModelSerializer):
         required=False
     )
     user = UserSerializer(read_only=True)
+    commands_count = serializers.IntegerField(source='commands.count', read_only=True)
     
     class Meta:
         model = Post
-        fields = ('id', 'user', 'description', 'images', 'uploaded_images', 'created_at', 'updated_at')
+        fields = (
+            'id', 'user', 'description', 'is_published', 'is_available',
+            'images', 'uploaded_images', 'commands_count',
+            'created_at', 'updated_at'
+        )
         read_only_fields = ('created_at', 'updated_at')
     
     def create(self, validated_data):
@@ -46,6 +51,7 @@ class PostSerializer(serializers.ModelSerializer):
             Image.objects.create(post=post, image=image)
         
         return post
+
 
 
 class ExpenseSerializer(serializers.ModelSerializer):
@@ -116,3 +122,99 @@ class LandListSerializer(serializers.ModelSerializer):
         model = Land
         fields = ('id', 'name', 'area', 'location', 'total_amount', 'crops_count', 'expenses_count', 'created_at')
         read_only_fields = ('total_amount', 'created_at')
+
+class CommandSerializer(serializers.ModelSerializer):
+    post_details = PostSerializer(source='post', read_only=True)
+    middleman_details = UserSerializer(source='middleman', read_only=True)
+    farmer_details = UserSerializer(source='farmer', read_only=True)
+    
+    class Meta:
+        model = Command
+        fields = (
+            'id', 'post', 'post_details', 'middleman', 'middleman_details',
+            'farmer', 'farmer_details', 'status', 'notes',
+            'created_at', 'updated_at'
+        )
+        read_only_fields = ('farmer', 'created_at', 'updated_at')
+    
+    def validate(self, data):
+        post = data.get('post')
+        
+        # Check if post is published and available
+        if not post.is_published:
+            raise serializers.ValidationError("Cannot command unpublished post")
+        
+        if not post.is_available:
+            raise serializers.ValidationError("This post is no longer available")
+        
+        # Check if middleman already has command for this post
+        middleman = self.context['request'].user
+        if Command.objects.filter(post=post, middleman=middleman).exists():
+            raise serializers.ValidationError("You already have a command for this post")
+        
+        return 
+
+class CommandListSerializer(serializers.ModelSerializer):
+    middleman_details = UserSerializer(source='middleman', read_only=True)
+    post_description = serializers.CharField(source='post.description', read_only=True)
+    
+    class Meta:
+        model = Command
+        fields = (
+            'id', 'post', 'post_description', 'middleman', 'middleman_details',
+            'status', 'notes', 'created_at', 'updated_at'
+        )
+        read_only_fields = ('created_at', 'updated_at')
+
+class ContactSerializer(serializers.ModelSerializer):
+    contact_user_details = UserSerializer(source='contact_user', read_only=True)
+    
+    class Meta:
+        model = Contact
+        fields = (
+            'id', 'phone_number', 'name', 'contact_user', 'contact_user_details',
+            'is_connected', 'created_at', 'updated_at'
+        )
+        read_only_fields = ('contact_user', 'is_connected', 'created_at', 'updated_at')
+    
+    def create(self, validated_data):
+        contact = Contact.objects.create(**validated_data)
+        contact.check_and_connect()  # Try to connect immediately
+        return contact
+
+class TransactionSerializer(serializers.ModelSerializer):
+    farmer_details = UserSerializer(source='farmer', read_only=True)
+    middleman_details = UserSerializer(source='middleman', read_only=True)
+    command_details = CommandListSerializer(source='command', read_only=True)
+    
+    class Meta:
+        model = Transaction
+        fields = (
+            'id', 'farmer', 'farmer_details', 'middleman', 'middleman_details',
+            'transaction_type', 'amount', 'description', 'date', 'command',
+            'command_details', 'created_at', 'updated_at'
+        )
+        read_only_fields = ('created_at', 'updated_at')
+    
+    def validate(self, data):
+        user = self.context['request'].user
+        farmer = data.get('farmer')
+        middleman = data.get('middleman')
+        
+        # User must be either farmer or middleman
+        if user not in [farmer, middleman]:
+            raise serializers.ValidationError("You must be part of this transaction")
+        
+        return data
+
+
+class TransactionListSerializer(serializers.ModelSerializer):
+    farmer_name = serializers.CharField(source='farmer.first_name', read_only=True)
+    middleman_name = serializers.CharField(source='middleman.first_name', read_only=True)
+    
+    class Meta:
+        model = Transaction
+        fields = (
+            'id', 'farmer', 'farmer_name', 'middleman', 'middleman_name',
+            'transaction_type', 'amount', 'description', 'date', 'created_at'
+        )
